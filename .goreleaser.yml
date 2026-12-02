@@ -1,6 +1,10 @@
+## DO NOT EDIT - Managed by Terraform
+# yaml-language-server: $$schema=https://goreleaser.com/static/schema.json
+
 version: 2
+project_name: controller-utils
 builds:
-- skip: true
+  - skip: true
 changelog:
   sort: asc
   filters:
