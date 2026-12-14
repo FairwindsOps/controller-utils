@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
 	testLog "github.com/go-logr/logr/testing"
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/fairwindsops/controller-utils/pkg/log"
 )
@@ -171,4 +173,27 @@ func TestGetAllTopControllers(t *testing.T) {
 	controllers, err = client.GetAllTopControllersSummary("test")
 	assert.NoError(t, err)
 	assert.Equal(t, 2, len(controllers))
+}
+
+func TestGetTopControllerClusterScopedOwner(t *testing.T) {
+	client, _, _, dep, _ := setupFakeData(t)
+	widget := schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Widget"}
+	client.RESTMapper.(*meta.DefaultRESTMapper).Add(widget, meta.RESTScopeRoot)
+	client.Dynamic.(*fake.FakeDynamicClient).PrependReactor("list", "widgets",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			t.Error("a cluster-scoped owner kind must not be listed with a namespace")
+			return true, nil, nil
+		})
+	dep.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "example.com/v1", Kind: "Widget", Name: "w"}})
+	loggedClusterScopedOwners.Clear()
+	var logged []string
+	log.SetLogger(funcr.New(func(prefix, args string) { logged = append(logged, args) }, funcr.Options{}))
+
+	for range 2 {
+		controller, err := client.GetTopController(dep, map[string]unstructured.Unstructured{})
+		assert.NoError(t, err)
+		assert.Equal(t, "dep", controller.GetName())
+	}
+	assert.Len(t, logged, 1)
+	assert.Contains(t, logged[0], `"kind"="Widget.example.com"`)
 }
