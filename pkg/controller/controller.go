@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -220,6 +221,12 @@ func (client Client) GetTopController(unstructuredObject unstructured.Unstructur
 		abstractObject, ok := objectCache[key]
 		if !ok {
 			err := client.cacheAllObjectsOfKind(firstOwner.APIVersion, firstOwner.Kind, unstructuredObject.GetNamespace(), objectCache, false)
+			if errors.Is(err, errClusterScopedOwner) {
+				// A cluster-scoped owner cannot be the top controller of a namespaced object that a namespaced
+				// resource (a VPA's targetRef has no namespace) must point to: the walk ends at the object below it.
+				logClusterScopedOwner(schema.FromAPIVersionAndKind(firstOwner.APIVersion, firstOwner.Kind).GroupKind())
+				return unstructuredObject, nil
+			}
 			if err != nil {
 				return unstructuredObject, err
 			}
@@ -233,6 +240,20 @@ func (client Client) GetTopController(unstructuredObject unstructured.Unstructur
 	return unstructuredObject, nil
 }
 
+// errClusterScopedOwner reports an owner kind that is cluster-scoped.
+var errClusterScopedOwner = errors.New("owner kind is cluster-scoped")
+
+// loggedClusterScopedOwners holds the kinds already reported by logClusterScopedOwner.
+var loggedClusterScopedOwners sync.Map
+
+// logClusterScopedOwner logs once per kind that its objects are not followed as owners.
+func logClusterScopedOwner(groupKind schema.GroupKind) {
+	if _, loaded := loggedClusterScopedOwners.LoadOrStore(groupKind, true); loaded {
+		return
+	}
+	log.GetLogger().Info("Not following owners of this cluster-scoped kind, treating the objects it owns as top controllers", "kind", groupKind.String())
+}
+
 func (client Client) cacheAllObjectsOfKind(apiVersion, kind, namespace string, objectCache map[string]unstructured.Unstructured, mustBeTopLevel bool) error {
 	log.GetLogger().V(9).Info("cache all", apiVersion, kind)
 	fqKind := schema.FromAPIVersionAndKind(apiVersion, kind)
@@ -240,6 +261,11 @@ func (client Client) cacheAllObjectsOfKind(apiVersion, kind, namespace string, o
 	if err != nil {
 		log.GetLogger().Error(err, "Error retrieving mapping", apiVersion, kind)
 		return err
+	}
+
+	// A namespaced list of a cluster-scoped kind answers 404 (and its objects are not in this namespace anyway).
+	if mapping.Scope.Name() == meta.RESTScopeNameRoot {
+		return errClusterScopedOwner
 	}
 
 	objects, err := client.Dynamic.Resource(mapping.Resource).Namespace(namespace).List(client.Context, metav1.ListOptions{})
